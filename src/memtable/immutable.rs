@@ -1,8 +1,7 @@
-use super::inner::{MemtableFlushSignal, MemtableInner, MemtableQuery, flush_memtable_inner};
-use crate::config::LsmliteConfig;
+use super::inner::{MemtableInner, MemtableQuery};
 use crate::restart::{WalArtifact, worker::read_immutable_tables};
+use crate::signals::{FlushQueue, MemtableFlushSignal};
 use std::collections::VecDeque;
-use std::fs::File;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tokio::sync::mpsc::Sender;
@@ -10,6 +9,7 @@ use tokio::sync::mpsc::Sender;
 #[derive(Clone, Debug)]
 pub struct ImmutableMemtable {
     table: Arc<RwLock<VecDeque<Arc<MemtableInner>>>>,
+    flush_queue: FlushQueue,
 }
 
 impl ImmutableMemtable {
@@ -18,28 +18,34 @@ impl ImmutableMemtable {
     /// Thus, they get loaded into the immutable in memory queue.
     pub fn new(
         wal_files: Vec<WalArtifact>,
-        config: &LsmliteConfig,
-        flusher_signal: Sender<MemtableFlushSignal>,
+        flush_queue: Sender<MemtableFlushSignal>,
     ) -> ImmutableMemtable {
+        let flush_queue = FlushQueue::new(flush_queue);
         if wal_files.is_empty() {
-            return Self::new_empty();
+            return Self::new_empty_with_queue(flush_queue);
         }
         let n_files = wal_files.len();
-        let table_inner = read_immutable_tables(&wal_files, config);
+        let table_inner = read_immutable_tables(&wal_files);
         let table = Arc::new(RwLock::new(table_inner));
 
         for _ in 0..n_files {
-            flusher_signal
-                .blocking_send(MemtableFlushSignal::Flush)
+            flush_queue
+                .send_flush_signal_blocking()
                 .expect("Unable to send flush signal to compaction worker");
         }
 
-        ImmutableMemtable { table }
+        ImmutableMemtable { table, flush_queue }
     }
 
-    pub fn new_empty() -> ImmutableMemtable {
+    pub fn new_empty_with_queue(flush_queue: FlushQueue) -> ImmutableMemtable {
         let table = Arc::new(RwLock::new(VecDeque::new()));
-        ImmutableMemtable { table }
+        ImmutableMemtable { table, flush_queue }
+    }
+
+    #[cfg(test)]
+    pub fn new_empty() -> ImmutableMemtable {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        Self::new_empty_with_queue(FlushQueue::new(tx))
     }
 
     pub async fn pop(&self) {
@@ -62,24 +68,28 @@ impl ImmutableMemtable {
     }
 
     pub async fn insert(&self, table: MemtableInner) {
-        let mut handle = self.table.write().await;
-        handle.push_back(table.into());
+        {
+            let mut handle = self.table.write().await;
+            handle.push_back(table.into());
+        }
+        self.flush_queue.send_flush_signal().await;
     }
 
     // This is only called by the background thread. Is does not block readers as this is held by a
     // read lock. Short scoped read lock is the only contention here between any threads.
-    pub async fn flush(&self, fd: &mut File) -> std::io::Result<()> {
-        let head = {
-            let handle = self.table.read().await;
+    pub async fn get_head_pointer(&self) -> Arc<MemtableInner> {
+        let handle = self.table.read().await;
 
-            Arc::clone(
-                handle
-                    .front()
-                    .expect("Flush on immutable table without any tables in the queue"),
-            )
-        };
+        Arc::clone(
+            handle
+                .front()
+                .expect("Flush on immutable table without any tables in the queue"),
+        )
+    }
 
-        flush_memtable_inner(fd, head)
+    pub async fn pop_flushed_table(&self) {
+        let mut handle = self.table.write().await;
+        let _ = handle.pop_front();
     }
 }
 
@@ -101,8 +111,12 @@ mod tests {
         let (mut inner, path) = MemtableInner::new_for_test();
         for (key, data) in entries {
             match data {
-                Some(v) => inner.insert_data_record(key.as_bytes().to_vec(), v.to_vec()).unwrap(),
-                None => inner.insert_tombstone_record(key.as_bytes().to_vec()).unwrap(),
+                Some(v) => inner
+                    .insert_data_record(key.as_bytes().to_vec(), v.to_vec())
+                    .unwrap(),
+                None => inner
+                    .insert_tombstone_record(key.as_bytes().to_vec())
+                    .unwrap(),
             }
         }
         (inner, WalGuard(path))

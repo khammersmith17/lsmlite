@@ -1,24 +1,19 @@
 use super::WalArtifact;
-use crate::config::LsmliteConfig;
+use crate::config::{get_config_value, CFG_MAX_MEMTABLE_NODES, CFG_MAX_MEMTABLE_SIZE};
 use crate::memtable::inner::MemtableInner;
 use rayon::prelude::*;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 
-pub fn read_immutable_tables(
-    wal_files: &[WalArtifact],
-    config: &LsmliteConfig,
-) -> VecDeque<Arc<MemtableInner>> {
+pub fn read_immutable_tables(wal_files: &[WalArtifact]) -> VecDeque<Arc<MemtableInner>> {
+    let max_size = get_config_value(CFG_MAX_MEMTABLE_SIZE) as usize;
+    let max_nodes = get_config_value(CFG_MAX_MEMTABLE_NODES) as usize;
     wal_files
         .par_iter()
         .map(|w| {
-            let t = load_immutable_memtable_worker(
-                &w.filename,
-                config.max_memtable_size as usize,
-                config.max_memtable_nodes as usize,
-            )
-            .expect("Unable to load immutable memtable form full wal");
+            let t = load_immutable_memtable_worker(&w.filename, max_size, max_nodes)
+                .expect("Unable to load immutable memtable from full wal");
             Arc::new(t)
         })
         .collect()

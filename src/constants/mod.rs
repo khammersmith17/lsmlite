@@ -27,35 +27,18 @@ pub const DEFAULT_MEMTABLE_FLUSH_QUEUE: u64 = 100_u64;
 // CONFIG FILE PATH
 pub const LSMLITE_CONFIG_FILE_PATH: &str = "lsmlite_conf.yaml";
 
-// TCP ADDRESS
-pub const TCP_ADDRESS: &str = "127.0.0.1:7211";
-
 // DATA CONSTRAINTS
 pub const MAX_MESSAGE_SIZE: usize = (2 << 19) * 10;
 pub const MAX_KEY_SIZE: usize = 1024; // 1 KB
 
-// DEFAULT CACHE CONFIGS
-use num_cpus;
-use std::sync::OnceLock;
-
-pub const DEFAULT_CACHE_SIZE: u64 = 2048_u64; // Large depends on object size.
-static DEFAULT_NUM_CACHE_SHARDS: OnceLock<u64> = OnceLock::new();
-
-pub fn get_default_cache_shards() -> u64 {
-    *DEFAULT_NUM_CACHE_SHARDS.get_or_init(|| num_cpus::get() as u64)
-}
-
 // 4KB buffer size for initial read when seeking directly to offset of a record.
 pub const RECORD_READ_BUFFER_SIZE: u64 = 4096;
 
-// ERROR CODES
-pub mod error_codes {
-    pub const INTERNAL_ERROR: u8 = 1_u8;
-    pub const INVALID_QUERY: u8 = 2_u8;
-    pub const KEY_NOT_FOUND: u8 = 3_u8;
-    pub const KEY_SIZE_CONSTRAINT: u8 = 4_u8;
-    pub const RECORD_SIZE_CONSTRAINT: u8 = 5_u8;
-}
+// SSTABLE CACHE
+pub(crate) const DEFAULT_CACHE_LEVEL: usize = 0_usize;
 
-pub const TCP_SERVER_SUCCESS: u8 = 1_u8;
-pub const TCP_SERVER_ERROR: u8 = 0_u8;
+// DEFAULT COMPACTION CONFIG
+pub(crate) const DEFAULT_MAX_SSTABLE_SIZE: u64 = 64_000_000_u64; // 64 MB
+pub(crate) const DEFAULT_LEVEL_ZERO_SIZE: u64 = 4_u64;
+pub(crate) const DEFAULT_BASE_LEVEL_MAX_MB: u64 = 256_u64; // 256 MB
+pub(crate) const DEFAULT_SSTABLE_SIZE: u64 = 4_000_000_u64; // 4 MB

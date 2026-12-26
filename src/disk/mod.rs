@@ -6,6 +6,7 @@ use crate::memtable::inner::Blob;
 use crate::util;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 /*
 * Disk LOG FORMAT
@@ -63,17 +64,14 @@ pub fn search_data_block(
     Err(SSTableError::DiskRecordNotFound)
 }
 
-pub(crate) fn read_data_block(
-    fd: &mut File,
-    offset: u64,
-    key: &[u8],
-) -> Result<Blob, SSTableError> {
+pub(crate) fn read_data_block(path: &Path, offset: u64, key: &[u8]) -> Result<Blob, SSTableError> {
     /*
      * Seek to exact offset on disk.
      * Read in up to 4 KB into memory.
      * parse record
      * read in data blob
      * */
+    let mut fd = File::open(path)?;
     let _ = fd.seek(SeekFrom::Start(offset))?;
 
     let mut buffer = vec![0_u8; constants::RECORD_READ_BUFFER_SIZE as usize];
@@ -103,7 +101,7 @@ pub(crate) fn read_data_block(
     if buffer_offset as u64 + (log_size - total_key_bytes as u64)
         > constants::RECORD_READ_BUFFER_SIZE
     {
-        return read_oversized_record_from_disk(fd, buffer_offset, buffer);
+        return read_oversized_record_from_disk(&mut fd, buffer_offset, buffer);
     }
 
     let (blob_size, bytes_walked) = util::decode_varint(&buffer, buffer_offset);

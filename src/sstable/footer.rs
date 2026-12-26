@@ -3,9 +3,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
 pub struct SSTableFooter {
-    pub index_block_start: u64,
-    pub index_block_len: u64,
-    pub bloom_filter_start: u64,
+    pub(crate) index_block_start: u64,
+    pub(crate) index_block_len: u64,
+    pub(crate) bloom_filter_start: u64,
 }
 
 impl SSTableFooter {

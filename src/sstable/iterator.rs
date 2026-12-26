@@ -1,35 +1,32 @@
-use super::SSTable;
+use super::metadata::SSTableMetadata;
 use crate::constants;
 use crate::disk::decode;
 use crate::memtable::record::Record;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
 pub struct SSTableIterator {
     buffer: Vec<u8>,
     offset: usize,
 }
 
-// TODO: Figure out better approach here to handle IO errors.
 impl SSTableIterator {
-    pub async fn new(table: Arc<Mutex<SSTable>>) -> SSTableIterator {
-        let buffer = {
-            let mut handle = table.lock().await;
-            let data_block_end = handle.index.data_block_end;
-            let fd: &mut File = &mut handle.fd;
+    pub(crate) fn new_from_sstable_metadata(
+        metadata: &SSTableMetadata,
+    ) -> std::io::Result<SSTableIterator> {
+        let SSTableMetadata { path, footer, .. } = metadata;
+        let mut fd = File::open(path)?;
 
-            // Seek past header.
-            let _ = fd.seek(SeekFrom::Start(constants::HEADER_SIZE));
-            let mut buffer = vec![0_u8; data_block_end as usize - constants::HEADER_SIZE as usize];
-            let _ = fd.read_exact(&mut buffer);
-            buffer
-        };
-        SSTableIterator {
+        let data_block_size = footer.index_block_start - constants::HEADER_SIZE;
+
+        // Seek past header.
+        fd.seek(SeekFrom::Start(constants::HEADER_SIZE))?;
+        let mut buffer = vec![0_u8; data_block_size as usize];
+        fd.read_exact(&mut buffer)?;
+        Ok(SSTableIterator {
             buffer,
             offset: 0_usize,
-        }
+        })
     }
 }
 
@@ -42,4 +39,16 @@ impl Iterator for SSTableIterator {
 
         decode::decode_disk_record(&self.buffer, &mut self.offset)
     }
+}
+
+pub(crate) fn compaction_iterators_from_metadata(
+    meta: &[SSTableMetadata],
+) -> std::io::Result<Vec<SSTableIterator>> {
+    let mut iterators = Vec::with_capacity(meta.len());
+
+    for m in meta.iter() {
+        iterators.push(SSTableIterator::new_from_sstable_metadata(&m)?);
+    }
+
+    Ok(iterators)
 }

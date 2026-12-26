@@ -40,6 +40,20 @@ impl SstIndex {
         })
     }
 
+    pub(crate) fn from_parts(
+        ends: (Blob, Blob),
+        trie: Trie,
+        bloom_filter: BloomFilter,
+        data_block_end: u64,
+    ) -> SstIndex {
+        SstIndex {
+            ends,
+            trie,
+            bloom_filter,
+            data_block_end,
+        }
+    }
+
     pub(crate) fn min_key(&self) -> &[u8] {
         &self.ends.0
     }

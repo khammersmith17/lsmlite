@@ -31,12 +31,12 @@ pub(crate) fn generate_wal_file_name() -> PathBuf {
     format!("lsmlite.wal.{start_ts}.log").into()
 }
 
-pub(crate) fn generate_sstable_file_name() -> PathBuf {
+pub(crate) fn generate_sstable_file_name(level: usize) -> PathBuf {
     let start_ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("lsmlite.{start_ts}.sstable").into()
+    format!("lsmlite.{level}.{start_ts}.sstable").into()
 }
 
 // Given a length of a block on disk, derive the number of bytes it takes to represent the varint

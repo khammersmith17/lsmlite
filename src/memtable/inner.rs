@@ -1,30 +1,15 @@
 use super::record::{Record, RecordType};
-use crate::compaction::{CompactionSignal, SSTableLoadAck};
 use crate::error::MemtableError;
-use crate::memtable::immutable::ImmutableMemtable;
-use crate::sstable;
-use crate::util;
 use crate::wal::Wal;
 use crate::wal::WalIterator;
 use std::cmp::Ordering;
-use std::fs::File;
 use std::path::Path;
-use std::sync::{
-    Arc,
-    atomic::{self, AtomicBool},
-};
-use tokio::sync::mpsc::{Receiver, Sender};
 
 #[derive(Debug, PartialOrd, PartialEq)]
 pub enum MemtableQuery {
     Data(Blob),
     Tombstone,
     None,
-}
-
-pub enum MemtableFlushSignal {
-    Flush,
-    Shutdown,
 }
 
 /*
@@ -52,50 +37,6 @@ pub enum MemtableFlushSignal {
   - Case 3: Sibling is black, near child red, far child black → rotate sibling, reduces to Case 4
   - Case 4: Sibling is black, far child red → rotate parent, done
 * */
-
-// Flush a full memtable and send signal to background compaction thread to read in the new SSTable
-// file and push it onto the SSTable cache.
-pub async fn flush_memtable(
-    immutable: ImmutableMemtable,
-    signal: Sender<CompactionSignal>,
-    poisoned_flag: Arc<AtomicBool>,
-    mut flush_recv: Receiver<MemtableFlushSignal>,
-    mut sstable_load_ack: Receiver<SSTableLoadAck>,
-) {
-    while let Some(memtable_signal) = flush_recv.recv().await {
-        if matches!(memtable_signal, MemtableFlushSignal::Shutdown) {
-            return;
-        }
-
-        let pathname = util::generate_sstable_file_name();
-        let Ok(mut fd) = File::create(&pathname) else {
-            poisoned_flag.swap(true, atomic::Ordering::Release);
-            return;
-        };
-
-        match immutable.flush(&mut fd).await {
-            Ok(_) => {
-                let _ = signal.send(CompactionSignal::LoadSSTable(pathname)).await;
-                // Wait for Ack in the case that multiple immutable tables are queued for flush.
-                // This is to avoid race conditions of attempting to flush an immutable memtable
-                // while the previous SSTable index is not yet read into memory for reads.
-                let _ = sstable_load_ack
-                    .recv()
-                    .await
-                    .expect("Unable to receive ack loaded SSTable");
-            }
-            Err(_) => {
-                poisoned_flag.swap(true, atomic::Ordering::Release);
-            }
-        }
-    }
-}
-
-pub fn flush_memtable_inner(fd: &mut File, memtable: Arc<MemtableInner>) -> std::io::Result<()> {
-    memtable.flush_to_disk(fd)?;
-    let path = memtable.wal.filename.clone();
-    std::fs::remove_file(path)
-}
 
 // Determine inner vs outer child.
 #[inline]
@@ -321,11 +262,6 @@ impl MemtableInner {
 
     fn full(&self) -> bool {
         self.arena.len() == self.arena.capacity() || self.current_size >= self.max_size
-    }
-
-    pub fn flush_to_disk(&self, fd: &mut File) -> std::io::Result<()> {
-        sstable::encode::write_sstable(self, fd)?;
-        Ok(())
     }
 
     // If full -> flush.

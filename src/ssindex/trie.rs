@@ -168,7 +168,7 @@ impl Trie {
         Trie { arena }
     }
 
-    pub(crate) fn serialize(self) -> Blob {
+    pub(crate) fn serialize(&self) -> Blob {
         let total_size = self.serialized_size();
         let mut buffer = vec![0_u8; total_size];
         let mut offset = 0_usize;
@@ -290,6 +290,10 @@ impl Trie {
         }
 
         key
+    }
+
+    pub(crate) fn ends(&self) -> (Blob, Blob) {
+        (self.min_key(), self.max_key())
     }
 }
 

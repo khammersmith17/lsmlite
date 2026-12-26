@@ -85,7 +85,7 @@ impl BloomFilter {
         true
     }
 
-    pub fn serialize(self) -> Vec<u8> {
+    pub fn serialize(&self) -> Vec<u8> {
         let (bit_len_varint, varint_size) = util::encode_varint(self.bits.len());
         let buffer_size = varint_size + (8 * (self.bits.len() + 1));
         let mut buffer = vec![0_u8; buffer_size];

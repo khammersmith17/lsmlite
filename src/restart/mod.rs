@@ -1,4 +1,5 @@
-pub mod worker;
+pub(crate) mod reconcile;
+pub(crate) mod worker;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -85,8 +86,9 @@ impl Ord for WalArtifact {
 }
 
 pub struct SSTableArtifact {
-    pub filename: PathBuf,
-    ts: u128,
+    pub(crate) filename: PathBuf,
+    pub(crate) level: usize,
+    pub(crate) ts: u128,
 }
 
 impl SSTableArtifact {
@@ -95,13 +97,24 @@ impl SSTableArtifact {
         let mut name_split = name.split('.');
         let _ = name_split.next();
 
+        let level: usize = name_split
+            .next()
+            .expect("Invalid SSTable file name")
+            .parse()
+            .expect("Invalid level");
+
         // "{ts}.sstable" → next() is the timestamp
         let ts: u128 = name_split
             .next()
-            .expect("Invalid SSTable filename")
+            .expect("Invalid SSTable file name")
             .parse()
             .expect("Invalid SSTable timestamp");
-        SSTableArtifact { filename, ts }
+
+        SSTableArtifact {
+            filename,
+            level,
+            ts,
+        }
     }
 }
 
@@ -214,9 +227,18 @@ mod tests {
         dir.create("lsmlite.2000.sstable");
         let (sstables, _) = scan_directory(&dir.0);
         drop(dir);
-        assert_eq!(sstables[0].filename.file_name().unwrap(), "lsmlite.3000.sstable");
-        assert_eq!(sstables[1].filename.file_name().unwrap(), "lsmlite.2000.sstable");
-        assert_eq!(sstables[2].filename.file_name().unwrap(), "lsmlite.1000.sstable");
+        assert_eq!(
+            sstables[0].filename.file_name().unwrap(),
+            "lsmlite.3000.sstable"
+        );
+        assert_eq!(
+            sstables[1].filename.file_name().unwrap(),
+            "lsmlite.2000.sstable"
+        );
+        assert_eq!(
+            sstables[2].filename.file_name().unwrap(),
+            "lsmlite.1000.sstable"
+        );
     }
 
     #[test]
@@ -226,7 +248,10 @@ mod tests {
         let (_, wals) = scan_directory(&dir.0);
         drop(dir);
         assert_eq!(wals.len(), 1);
-        assert_eq!(wals[0].filename.file_name().unwrap(), "lsmlite.wal.1000.log");
+        assert_eq!(
+            wals[0].filename.file_name().unwrap(),
+            "lsmlite.wal.1000.log"
+        );
     }
 
     #[test]
@@ -238,9 +263,18 @@ mod tests {
         let (_, wals) = scan_directory(&dir.0);
         drop(dir);
         assert_eq!(wals.len(), 3);
-        assert_eq!(wals[0].filename.file_name().unwrap(), "lsmlite.wal.1000.log");
-        assert_eq!(wals[1].filename.file_name().unwrap(), "lsmlite.wal.2000.log");
-        assert_eq!(wals[2].filename.file_name().unwrap(), "lsmlite.wal.3000.log");
+        assert_eq!(
+            wals[0].filename.file_name().unwrap(),
+            "lsmlite.wal.1000.log"
+        );
+        assert_eq!(
+            wals[1].filename.file_name().unwrap(),
+            "lsmlite.wal.2000.log"
+        );
+        assert_eq!(
+            wals[2].filename.file_name().unwrap(),
+            "lsmlite.wal.3000.log"
+        );
     }
 
     #[test]

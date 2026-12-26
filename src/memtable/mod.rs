@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use tokio::sync::RwLock;
+pub(crate) mod flush;
 pub mod immutable;
 pub(crate) mod inner;
 pub(crate) mod record;
@@ -211,8 +212,14 @@ mod tests {
         {
             let fd = fs::File::create(&wal_path).unwrap();
             let mut wal = Wal::from_fd_and_path(fd, wal_path.clone());
-            wal.write_log(&MemtableNode::new_for_test(b"hello".to_vec(), b"world".to_vec()));
-            wal.write_log(&MemtableNode::new_for_test(b"foo".to_vec(), b"bar".to_vec()));
+            wal.write_log(&MemtableNode::new_for_test(
+                b"hello".to_vec(),
+                b"world".to_vec(),
+            ));
+            wal.write_log(&MemtableNode::new_for_test(
+                b"foo".to_vec(),
+                b"bar".to_vec(),
+            ));
             wal.flush_for_test();
         }
 

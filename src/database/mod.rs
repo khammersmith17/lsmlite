@@ -1,5 +1,5 @@
 pub mod inner;
-use crate::config::LsmliteConfig;
+use crate::config::{LsmliteConfig, set_config};
 use crate::memtable::inner::Blob;
 use crate::restart::{SSTableArtifact, WalArtifact};
 use inner::LsmliteInner;
@@ -16,10 +16,10 @@ impl LsmLite {
     pub fn new(
         sstable_files: Vec<SSTableArtifact>,
         wal_files: Vec<WalArtifact>,
-        config: &LsmliteConfig,
+        config: LsmliteConfig,
     ) -> LsmLite {
-        let inner = Arc::new(LsmliteInner::new(sstable_files, wal_files, config));
-
+        set_config(config);
+        let inner = Arc::new(LsmliteInner::new(sstable_files, wal_files));
         LsmLite { inner }
     }
 

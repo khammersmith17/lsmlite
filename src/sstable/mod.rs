@@ -1,101 +1,23 @@
-pub mod bloom_filter;
-pub mod compaction_writer;
-pub mod encode;
-pub mod footer;
-pub mod iterator;
 use crate::constants;
 use crate::disk;
 use crate::error::SSTableError;
 use crate::memtable::inner::Blob;
-use crate::restart::SSTableArtifact;
 use crate::ssindex::SstIndex;
+use crate::ssindex::trie::Trie;
+use crate::sstable::bloom_filter::BloomFilter;
 use crate::util;
-use std::collections::VecDeque;
+use std::cmp::Ordering;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
-#[allow(unused)]
+pub(crate) mod bloom_filter;
+pub(crate) mod cache;
+pub(crate) mod encode;
+pub(crate) mod footer;
+pub(crate) mod iterator;
 pub(crate) mod level_cache;
-
-#[derive(Clone, Debug)]
-pub struct SSTableCache {
-    cache: Arc<RwLock<VecDeque<Arc<Mutex<SSTable>>>>>,
-    pub compaction_rate: usize,
-}
-
-impl SSTableCache {
-    pub fn new(compaction_rate: usize) -> SSTableCache {
-        let cache = Arc::new(RwLock::new(VecDeque::new()));
-        SSTableCache {
-            cache,
-            compaction_rate,
-        }
-    }
-
-    /// Read in SSTables from disk on restart. Tables are sorted from newest to oldest by `[crate::restart]` module.
-    /// They are then read in order and deserialized.
-    pub fn from_restart(disk_tables: Vec<SSTableArtifact>, compaction_rate: usize) -> SSTableCache {
-        let mut inner_cache: VecDeque<Arc<Mutex<SSTable>>> =
-            VecDeque::with_capacity(disk_tables.len());
-
-        for table_meta in disk_tables.into_iter() {
-            let SSTableArtifact { filename, .. } = table_meta;
-            let read_table: SSTable =
-                SSTable::from_path(filename).expect("Unable to read SSTable on restart");
-            let wrapped_table: Arc<Mutex<SSTable>> = Arc::new(Mutex::new(read_table));
-            inner_cache.push_back(wrapped_table);
-        }
-
-        let cache = Arc::new(RwLock::new(inner_cache));
-
-        SSTableCache {
-            cache,
-            compaction_rate,
-        }
-    }
-
-    pub async fn search(&self, key: &[u8]) -> Result<Blob, SSTableError> {
-        let handle = self.cache.read().await;
-        let num_tables = handle.len();
-
-        for i in 0..num_tables {
-            let search_result = {
-                let table_handle = handle[i].lock().await;
-                table_handle.search(key).await
-            };
-
-            if search_result.is_ok() {
-                return search_result;
-            }
-
-            match search_result {
-                Err(SSTableError::Tombstone) => return Err(SSTableError::DiskRecordNotFound),
-                _ => continue,
-            }
-        }
-        Err(SSTableError::DiskRecordNotFound)
-    }
-
-    pub async fn push(&self, table: SSTable) -> usize {
-        let wrapped_table = Arc::new(Mutex::new(table));
-        let mut handle = self.cache.write().await;
-        handle.push_front(wrapped_table);
-        handle.len()
-    }
-
-    pub async fn replace_with_compact_table(&self, new_table: SSTable) {
-        let mut cache_handle = self.cache.write().await;
-        cache_handle.clear();
-        cache_handle.push_front(Arc::new(Mutex::new(new_table)));
-    }
-
-    pub async fn clone_tables(&self) -> Vec<Arc<Mutex<SSTable>>> {
-        let handle = self.cache.read().await;
-        handle.iter().cloned().collect()
-    }
-}
+pub(crate) mod metadata;
+pub(crate) mod position;
 
 fn validate_buffer_and_get_version(fd: &mut File) -> Result<u16, SSTableError> {
     let mut header_buffer = vec![0_u8; 7];
@@ -113,7 +35,7 @@ fn validate_buffer_and_get_version(fd: &mut File) -> Result<u16, SSTableError> {
 #[derive(Debug)]
 pub struct SSTable {
     pub index: SstIndex,
-    pub fd: Arc<Mutex<File>>,
+    pub disk_path: PathBuf,
     // version for when SSTable file format changes.
     // Not used for now.
     #[allow(unused)]
@@ -121,22 +43,61 @@ pub struct SSTable {
     pub(crate) size: u64,
 }
 
-impl SSTable {
-    pub fn from_path(file_name: PathBuf) -> Result<SSTable, SSTableError> {
-        let fd = File::open(file_name)?;
-        Self::from_fd(fd)
+impl PartialEq for SSTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.disk_path == other.disk_path
     }
+}
 
-    pub fn from_fd(mut fd: File) -> Result<SSTable, SSTableError> {
+impl Eq for SSTable {}
+
+impl PartialOrd for SSTable {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        if self.eq(other) {
+            return Some(Ordering::Equal);
+        }
+
+        Some(self.min_key().cmp(other.min_key()))
+    }
+}
+
+impl Ord for SSTable {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.partial_cmp(other).unwrap()
+    }
+}
+
+impl SSTable {
+    pub(crate) fn from_path(disk_path: PathBuf) -> Result<SSTable, SSTableError> {
+        let mut fd = File::open(&disk_path)?;
         let version = validate_buffer_and_get_version(&mut fd)?;
         let index = SstIndex::from_disk_sstable(&mut fd)?;
         let size = fd.metadata()?.len();
-        let fd = Arc::new(Mutex::new(fd));
         Ok(SSTable {
             index,
-            fd,
+            disk_path,
             version,
             size,
+        })
+    }
+
+    fn from_parts(index: SstIndex, disk_path: PathBuf, size: u64, version: u16) -> SSTable {
+        SSTable {
+            index,
+            disk_path,
+            size,
+            version,
+        }
+    }
+
+    pub(crate) fn get_metadata(&self) -> std::io::Result<metadata::SSTableMetadata> {
+        let mut fd = File::open(&self.disk_path)?;
+        let footer_offset = fd.metadata()?.len() - constants::FOOTER_SIZE;
+        let footer = footer::SSTableFooter::from_disk_sstable(&mut fd, footer_offset)?;
+
+        Ok(metadata::SSTableMetadata {
+            path: self.disk_path.clone(),
+            footer,
         })
     }
 
@@ -153,8 +114,16 @@ impl SSTable {
             return Err(SSTableError::DiskRecordNotFound);
         };
 
-        let mut fd = self.fd.lock().await;
-        disk::read_data_block(&mut fd, offset, key)
+        disk::read_data_block(&self.disk_path, offset, key)
+    }
+
+    pub(crate) fn from_buffer(
+        trie: Trie,
+        bloom_filter: BloomFilter,
+        buffer: Vec<u8>,
+        path: PathBuf,
+    ) -> std::io::Result<SSTable> {
+        encode::write_sstable_from_buffer(trie, bloom_filter, buffer, path)
     }
 }
 
@@ -162,8 +131,9 @@ impl SSTable {
 mod tests {
     use super::*;
     use crate::memtable::inner::MemtableInner;
-    use crate::sstable::encode::write_sstable;
+    use crate::sstable::encode::write_memtable_to_sstable;
     use std::fs;
+    use std::sync::Arc;
 
     fn make_memtable_with_records(records: &[(&[u8], &[u8])]) -> (MemtableInner, PathBuf) {
         let (mut table, wal_path) = MemtableInner::new_for_test();
@@ -189,9 +159,9 @@ mod tests {
             format!("test_roundtrip_{:?}.sstable", std::thread::current().id()).into();
 
         let (table, wal_path) = make_memtable_with_records(&records);
+        let arc_table = Arc::new(table);
         {
-            let mut fd = fs::File::create(&sstable_path).unwrap();
-            write_sstable(&table, &mut fd).unwrap();
+            write_memtable_to_sstable(Arc::clone(&arc_table), sstable_path.clone()).unwrap();
         }
 
         let _ = fs::remove_file(&wal_path);
